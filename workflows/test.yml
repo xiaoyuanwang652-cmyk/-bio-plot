@@ -1,0 +1,224 @@
+name: test
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  check-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan for forbidden imports
+        run: |
+          # Match actual import/usage patterns, not comments
+          FORBIDDEN="import networkx\b|from networkx\b|plotly\.graph_objects|matplotlib_venn|import shap\b|from shap\b|import lifelines\b|from lifelines\b|adjustText|ptitprince|from chord\b|Bio\.Phylo|import logomaker\b|from logomaker\b|import ternary\b|python_ternary|import skbio\b|from skbio\b"
+          echo "Checking plot-types.md for forbidden imports..."
+          MATCHES=$(grep -nE "$FORBIDDEN" references/plot-types.md || true)
+          if [ -n "$MATCHES" ]; then
+            echo "ERROR: Forbidden imports found:"
+            echo "$MATCHES"
+            exit 1
+          fi
+          echo "OK — no forbidden imports"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install pandas numpy matplotlib scipy seaborn scikit-learn
+
+      - name: Run smoke tests
+        shell: python
+        run: |
+          import matplotlib; matplotlib.use("Agg")
+          import pandas as pd, numpy as np, matplotlib.pyplot as plt
+          from matplotlib.patches import Circle, Ellipse, PathPatch
+          from matplotlib.path import Path
+          from matplotlib.collections import LineCollection
+          np.random.seed(42)
+          failed = 0
+
+          # ---- venn2 ----
+          def venn2_pure(sets, labels, colors, alpha, ax):
+              a, b = sets
+              ax.add_patch(Circle((-0.35, 0), 0.6, facecolor=colors[0], alpha=alpha, edgecolor="grey", lw=1.5))
+              ax.add_patch(Circle((0.35, 0), 0.6, facecolor=colors[1], alpha=alpha, edgecolor="grey", lw=1.5))
+              ax.text(-0.45, 0, str(len(a-b)), ha="center", va="center", fontsize=14, fontweight="bold")
+              ax.text(0.45, 0, str(len(b-a)), ha="center", va="center", fontsize=14, fontweight="bold")
+              ax.text(0, 0, str(len(a&b)), ha="center", va="center", fontsize=14, fontweight="bold")
+              ax.text(-0.35, 0.78, labels[0], ha="center", fontsize=12, fontweight="bold")
+              ax.text(0.35, 0.78, labels[1], ha="center", fontsize=12, fontweight="bold")
+              ax.set_xlim(-1.2, 1.2); ax.set_ylim(-0.8, 1.1); ax.set_aspect("equal"); ax.axis("off")
+          try:
+              fig, ax = plt.subplots()
+              venn2_pure([set(range(50)), set(range(30,80))], ["A","B"], ["#E64B35","#4DBBD5"], 0.5, ax)
+              plt.close(); print("  PASS  venn2")
+          except Exception as e: failed += 1; print(f"  FAIL  venn2 — {e}")
+
+          # ---- venn3 ----
+          def venn3_pure(sets, labels, colors, alpha, ax):
+              a, b, c = sets
+              ax.add_patch(Circle((-0.3, -0.2), 0.5, facecolor=colors[0], alpha=alpha, edgecolor="grey", lw=1.2))
+              ax.add_patch(Circle((0.3, -0.2), 0.5, facecolor=colors[1], alpha=alpha, edgecolor="grey", lw=1.2))
+              ax.add_patch(Circle((0, 0.35), 0.5, facecolor=colors[2], alpha=alpha, edgecolor="grey", lw=1.2))
+              ax.text(-0.5, -0.45, str(len(a-b-c)), ha="center", va="center", fontsize=12, fontweight="bold")
+              ax.text(0.5, -0.45, str(len(b-a-c)), ha="center", va="center", fontsize=12, fontweight="bold")
+              ax.text(0, 0.7, str(len(c-a-b)), ha="center", va="center", fontsize=12, fontweight="bold")
+              ax.text(0, -0.3, str(len((a&b)-c)), ha="center", va="center", fontsize=10)
+              ax.text(-0.2, 0.15, str(len((a&c)-b)), ha="center", va="center", fontsize=10)
+              ax.text(0.2, 0.15, str(len((b&c)-a)), ha="center", va="center", fontsize=10)
+              ax.text(0, -0.02, str(len(a&b&c)), ha="center", va="center", fontsize=10, fontweight="bold")
+              for x, y, lbl in [(-0.3, -0.85, labels[0]), (0.3, -0.85, labels[1]), (0, 1.0, labels[2])]:
+                  ax.text(x, y, lbl, ha="center", fontsize=12, fontweight="bold")
+              ax.set_xlim(-1.1, 1.1); ax.set_ylim(-1.1, 1.3); ax.set_aspect("equal"); ax.axis("off")
+          try:
+              fig, ax = plt.subplots()
+              venn3_pure([set(range(50)), set(range(30,80)), set(range(20,60))], ["A","B","C"],
+                         ["#E64B35","#4DBBD5","#00A087"], 0.4, ax)
+              plt.close(); print("  PASS  venn3")
+          except Exception as e: failed += 1; print(f"  FAIL  venn3 — {e}")
+
+          # ---- sankey ----
+          def sankey_pure(ax, sy, ty, sh, th, x_left=0, x_right=1, colors=None, alpha=0.4):
+              if colors is None: colors = ["#E64B35","#4DBBD5","#00A087","#F39B7F","#3C5488"]
+              mid = (x_left+x_right)/2
+              for i in range(len(sy)):
+                  d = [(Path.MOVETO,(x_left,sy[i]-sh[i]/2)),(Path.CURVE4,(mid,sy[i]-sh[i]/2)),
+                       (Path.CURVE4,(mid,ty[i]-th[i]/2)),(Path.CURVE4,(x_right,ty[i]-th[i]/2)),
+                       (Path.LINETO,(x_right,ty[i]+th[i]/2)),(Path.CURVE4,(mid,ty[i]+th[i]/2)),
+                       (Path.CURVE4,(mid,sy[i]+sh[i]/2)),(Path.CURVE4,(x_left,sy[i]+sh[i]/2)),
+                       (Path.CLOSEPOLY,(x_left,sy[i]-sh[i]/2))]
+                  codes, verts = zip(*d)
+                  ax.add_patch(PathPatch(Path(verts,codes), facecolor=colors[i%len(colors)], alpha=alpha, edgecolor="white", lw=0.5))
+          try:
+              links = pd.DataFrame([("A","X",20),("A","Y",10),("B","Y",15),("B","Z",5),("C","X",8),("C","Z",12)],
+                                   columns=["source","target","value"])
+              st, tt = links.groupby("source")["value"].sum(), links.groupby("target")["value"].sum()
+              sy, y, gap = {}, 0, 0.6
+              for s in ["A","B","C"]: h=st.get(s,0); sy[s]=y+h/2; y+=h+gap
+              ty, y = {}, 0
+              for t in ["X","Y","Z"]: h=tt.get(t,0); ty[t]=y+h/2; y+=h+gap
+              fig, ax = plt.subplots()
+              sankey_pure(ax, [sy[r["source"]] for _,r in links.iterrows()],
+                          [ty[r["target"]] for _,r in links.iterrows()],
+                          links["value"].values, links["value"].values)
+              plt.close(); print("  PASS  sankey")
+          except Exception as e: failed += 1; print(f"  FAIL  sankey — {e}")
+
+          # ---- spring_layout ----
+          def spring_layout(edges_df, k=2.0, steps=50, seed=42):
+              nodes = sorted(set(edges_df.iloc[:,0].tolist()+edges_df.iloc[:,1].tolist()))
+              n = len(nodes); idx = {name:i for i,name in enumerate(nodes)}
+              rng = np.random.default_rng(seed); pos = rng.uniform(-1,1,(n,2))
+              adj = np.zeros((n,n))
+              for _,row in edges_df.iterrows():
+                  i,j = idx.get(row.iloc[0]), idx.get(row.iloc[1])
+                  if i is not None and j is not None: adj[i,j]=adj[j,i]=1
+              t = 1.0
+              for _ in range(steps):
+                  delta = pos[:,None,:]-pos[None,:,:]
+                  dist = np.maximum(np.sqrt((delta**2).sum(axis=-1)), 0.01)
+                  rep = (k**2/dist)[:,:,None]*(delta/dist[:,:,None])
+                  rep = np.nan_to_num(rep).sum(axis=1)
+                  att = np.zeros((n,2))
+                  for a,b in zip(*np.where(adj)):
+                      d = pos[a]-pos[b]; nm = max(np.linalg.norm(d), 0.01)
+                      att[a] -= (d/nm)*(nm**2/k)
+                  disp = rep+att
+                  nd = np.maximum(np.linalg.norm(disp,axis=1), 0.01)
+                  pos += disp/nd[:,None]*np.minimum(nd,t)[:,None]
+                  t -= t/steps
+              return {nodes[i]:pos[i] for i in range(n)}
+          try:
+              edges = pd.DataFrame([("A","B",0.5),("B","C",0.7),("C","A",0.3)],
+                                   columns=["source","target","weight"])
+              pos = spring_layout(edges, k=2, steps=20)
+              assert len(pos)==3 and all(len(v)==2 for v in pos.values())
+              fig, ax = plt.subplots()
+              segs = [[pos[r["source"]],pos[r["target"]]] for _,r in edges.iterrows()]
+              ax.add_collection(LineCollection(segs, colors="grey", alpha=0.3))
+              xy = np.array(list(pos.values()))
+              ax.scatter(xy[:,0], xy[:,1], s=50, c="#4DBBD5")
+              plt.close(); print("  PASS  spring_layout + network_draw")
+          except Exception as e: failed += 1; print(f"  FAIL  spring_layout — {e}")
+
+          # ---- kaplan_meier ----
+          def kaplan_meier(times, events):
+              order = np.argsort(times); ts = times[order]; es = events[order]
+              ut, idx = np.unique(ts, return_index=True)
+              nar = len(times)-idx
+              nd = np.array([es[i:].sum() for i in idx])
+              nd[1:] = nd[:-1]-nd[1:]
+              return ut, np.cumprod(1 - nd/np.maximum(nar,1))
+          try:
+              t, surv = kaplan_meier(np.array([5,8,12,15,20,25,30,35,40,45]),
+                                     np.array([1,1,0,1,0,1,1,0,1,1]))
+              assert len(t)>0 and np.all(surv>=0) and np.all(surv<=1)
+              fig, ax = plt.subplots(); ax.step(t, surv, where="post", color="#E64B35", lw=2)
+              plt.close(); print("  PASS  kaplan_meier")
+          except Exception as e: failed += 1; print(f"  FAIL  kaplan_meier — {e}")
+
+          # ---- ellipse keyword args ----
+          try:
+              mean = np.array([0.5, 1.2])
+              fig, ax = plt.subplots()
+              ax.add_patch(Ellipse(xy=(float(mean[0]),float(mean[1])),
+                                   width=float(np.float64(2.0)), height=float(np.float64(0.8)),
+                                   angle=float(np.float64(30.0)), fill=False, edgecolor="red", lw=1.5))
+              plt.close(); print("  PASS  ellipse_keyword_args")
+          except Exception as e: failed += 1; print(f"  FAIL  ellipse — {e}")
+
+          # ---- PCoA ----
+          try:
+              D = np.random.uniform(0,1,(20,20)); D = (D+D.T)/2; np.fill_diagonal(D,0)
+              D2 = D**2; n = D2.shape[0]
+              J = np.eye(n)-np.ones((n,n))/n
+              B = -0.5*J@D2@J
+              vals, vecs = np.linalg.eigh(B)
+              idx = np.argsort(vals)[::-1][:2]
+              pc = vecs[:,idx]*np.sqrt(np.maximum(vals[idx],0))
+              fig, ax = plt.subplots(); ax.scatter(pc[:,0], pc[:,1], c="#4DBBD5")
+              plt.close(); print("  PASS  pcoa")
+          except Exception as e: failed += 1; print(f"  FAIL  pcoa — {e}")
+
+          # ---- ternary ----
+          try:
+              n=100; a,b=np.random.uniform(0,1,n),np.random.uniform(0,1,n); c=1-a-b
+              m=c>=0; a,b,c=a[m],b[m],c[m]
+              x=0.5*(2*b+c)/(a+b+c); y=(np.sqrt(3)/2)*c/(a+b+c)
+              fig, ax=plt.subplots(); ax.scatter(x,y,s=10,c="#E64B35",alpha=0.6)
+              plt.close(); print("  PASS  ternary")
+          except Exception as e: failed += 1; print(f"  FAIL  ternary — {e}")
+
+          # ---- spatial ----
+          try:
+              n=30; coords={f"s{i}":(np.random.uniform(0,100),np.random.uniform(0,100)) for i in range(n)}
+              ids=list(coords.keys()); edges=[]
+              for i in range(n):
+                  for j in range(i+1,n):
+                      if np.sqrt((coords[ids[i]][0]-coords[ids[j]][0])**2+(coords[ids[i]][1]-coords[ids[j]][1])**2)<30:
+                          edges.append((ids[i],ids[j]))
+              fig,ax=plt.subplots()
+              ax.add_collection(LineCollection([[coords[s],coords[t]] for s,t in edges], colors="grey", alpha=0.15, lw=0.3))
+              xy=np.array(list(coords.values()))
+              ax.scatter(xy[:,0],xy[:,1],s=8,c="#4DBBD5")
+              plt.close(); print("  PASS  spatial")
+          except Exception as e: failed += 1; print(f"  FAIL  spatial — {e}")
+
+          # ---- shap ----
+          try:
+              vals = pd.DataFrame(np.random.normal(0,0.5,(100,20)), columns=[f"f{i}" for i in range(20)])
+              ms = vals.abs().mean().sort_values(ascending=True).tail(15)
+              fig,ax=plt.subplots(); ax.barh(ms.index,ms.values,color="#276FBF",edgecolor="white")
+              plt.close(); print("  PASS  shap")
+          except Exception as e: failed += 1; print(f"  FAIL  shap — {e}")
+
+          # ---- summary ----
+          total = 11
+          print(f"\n{total-failed}/{total} passed")
+          exit(failed)
